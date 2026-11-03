@@ -12,5 +12,5 @@
   "contentMappers": [
     { "package": "reylo", "extensions": [".sql", ".reylo.yaml", ".reylo.yml"] }
   ],
-  "include": ["src", "db/seed.ts"]
+  "include": ["src", "db/cli.ts"]
 }

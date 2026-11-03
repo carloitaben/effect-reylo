@@ -14,12 +14,14 @@
     "db:up": "dbmate up",
     "db:down": "dbmate down",
     "db:status": "dbmate status",
-    "db:diff": "db/diff.sh diff",
-    "db:check": "db/diff.sh check",
-    "db:seed": "node --env-file=.env --import reylo/register db/seed.ts",
-    "db:reset": "rm -f db/dev.db db/dev.db-shm db/dev.db-wal && dbmate up && pnpm db:seed"
+    "db": "node --env-file=.env --import reylo/register db/cli.ts",
+    "db:diff": "pnpm db diff",
+    "db:check": "pnpm db check",
+    "db:seed": "pnpm db seed",
+    "db:reset": "rm -f db/dev.db db/dev.db-shm db/dev.db-wal && dbmate up && pnpm db seed"
   },
   "dependencies": {
+    "@effect/platform-node": "4.1.2",
     "@effect/sql-sqlite-node": "4.1.2",
     "effect": "4.1.2",
     "reylo": "0.7.0"

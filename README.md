@@ -1,13 +1,13 @@
 # effect + reylo
 
-Spike: write SQL with [reylo](https://github.com/colinhacks/reylo), run it with Effect, migrate with dbmate.
+Write SQL with [reylo](https://github.com/colinhacks/reylo), run it with [Effect](https://effect.website/), migrate with [dbmate](https://github.com/amacneil/dbmate).
 
-| Piece                  | Role                                                            |
-| ---------------------- | --------------------------------------------------------------- |
-| reylo                  | `.sql` files typed from the live dev db (TS 7.1 content mapper) |
-| Effect 4.1 `SqlClient` | runs the queries, transactions, tracing                         |
-| dbmate                 | applies migrations                                              |
-| sqldef                 | diffs `db/schema.sql` against the migrations to write them      |
+| Piece              | Role                                                       |
+| ------------------ | ---------------------------------------------------------- |
+| reylo              | `.sql` files typed from the live dev db                    |
+| Effect `SqlClient` | runs the queries, transactions, tracing                    |
+| dbmate             | applies migrations                                         |
+| sqldef             | diffs `db/schema.sql` against the migrations to write them |
 
 Needs on PATH: `dbmate` (a devDependency) and [`sqlite3def`](https://github.com/sqldef/sqldef/releases).
 
@@ -22,17 +22,18 @@ pnpm start
 Change the schema:
 
 1. Edit `db/schema.sql` (desired state).
-2. `pnpm db:diff add_thing` writes `db/migrations/<ts>_add_thing.sql` with `up` and `down`.
-3. Review it, then `pnpm dbmate up`.
-4. `pnpm db:check` fails if `schema.sql` is ahead of the migrations (use in CI).
+2. `pnpm db diff add_thing` writes `db/migrations/<ts>_add_thing.sql` with `up` and `down`.
+3. Review it, then `pnpm db:up` (or `pnpm dbmate up`).
+4. `pnpm db check` fails if `schema.sql` is ahead of the migrations (use in CI).
+
+`pnpm db` is an Effect CLI with `check`, `diff <name>`, and `seed` subcommands. `pnpm db:diff`, `pnpm db:check`, and `pnpm db:seed` are shorthands for those.
 
 Layout:
 
 - `src/db/Reylo.ts`: `Reylo.run(query, params)` runs a reylo query on the ambient `SqlClient`; `TracingLive` turns reylo's `reylo:query` channel into Effect spans nested under the caller's span.
 - `src/db/Database.ts`: the SQLite client layer.
 - `src/<vertical>/queries/*.sql` + `src/<vertical>/<Vertical>.ts`: queries and the Effect functions over them.
-- `db/seed.ts`: dev fixtures, the app's own queries in one transaction.
-- `db/diff.sh`: `diff` and `check`.
+- `db/cli.ts`: the Effect CLI behind `pnpm db`; `seed` runs the dev fixtures through the app's own queries in one transaction, `diff` and `check` shell out to `dbmate` and `sqlite3def`.
 
 `DATABASE_URL` (in `.env`) is the single source: dbmate migrates it, reylo types against it, the app opens it.
 
@@ -42,7 +43,7 @@ Not tried yet. This is the checklist, roughly in order. Items marked **verify** 
 
 ### Unchanged
 
-`src/users/*`, `src/main.ts`, `db/seed.ts`, `ConsoleTracer`, and the reylo tracing bridge. The app code only sees `SqlClient` and `Reylo.run`.
+`src/users/*`, `src/main.ts`, the `seed` command in `db/cli.ts`, `ConsoleTracer`, and the reylo tracing bridge. The app code only sees `SqlClient` and `Reylo.run`.
 
 ### 1. A Postgres to run against
 
@@ -84,12 +85,12 @@ export const layer = PgClient.layerConfig({
 - Existing `.sql` queries mostly work: `:name` params, `returning`, `::int` casts are native on Postgres (reylo's SQLite `::` to `CAST` rewrite is not needed).
 - Start the migrations over: delete `db/migrations/*` and baseline from the new `schema.sql` (the SQLite migrations don't apply to Postgres).
 
-### 7. `db/diff.sh`
+### 7. `db/cli.ts`
 
 Same approach, different tool and scratch db:
 
 - `sqlite3def` becomes `psqldef` (same flags: `--dry-run`, `--export`, `--enable-drop`, `--file`; config `skip_tables` should carry over). **verify** the dry-run output format, the `BEGIN;`/`COMMIT;`/comment filtering relies on it.
-- The scratch db is a temp _database_ instead of a temp file: `createdb scratch_$$` on the dev server, `trap 'dropdb scratch_$$' EXIT`, and point `DATABASE_URL` at it for `dbmate up`.
+- The scratch db is a temp _database_ instead of a temp file: create one in `prepareScratch` and release it with a scoped finalizer (instead of the shell `trap`), then point `DATABASE_URL` at it for `dbmate up`.
 - If psqldef's output or safety is not enough, `pg-schema-diff` (lock-safe changes) can replace the diffing step; it prints SQL, so the `up`/`down` file writing stays as is.
 
 ### 8. `db:reset`
