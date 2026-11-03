@@ -1,0 +1,37 @@
+{
+  "name": "playground",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#src/*": "./src/*.ts"
+  },
+  "scripts": {
+    "start": "node --env-file=.env --import reylo/register src/main.ts",
+    "typecheck": "tsc --noEmit --runExternalCode",
+    "lint": "oxlint .",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "db:up": "dbmate up",
+    "db:down": "dbmate down",
+    "db:status": "dbmate status",
+    "db:diff": "db/diff.sh diff",
+    "db:check": "db/diff.sh check",
+    "db:seed": "node --env-file=.env --import reylo/register db/seed.ts",
+    "db:reset": "rm -f db/dev.db db/dev.db-shm db/dev.db-wal && dbmate up && pnpm db:seed"
+  },
+  "dependencies": {
+    "@effect/sql-sqlite-node": "4.1.2",
+    "effect": "4.1.2",
+    "reylo": "0.7.0"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.59.0",
+    "@oxlint/plugins": "1.80.0",
+    "@types/node": "^26.6.1",
+    "dbmate": "2.37.0",
+    "oxfmt": "^0.65.0",
+    "oxlint": "1.80.0",
+    "typescript": "7.1.0-beta"
+  },
+  "packageManager": "pnpm@11.13.1"
+}

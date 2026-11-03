@@ -1,0 +1,3 @@
+insert into users (name, email)
+values (:name, :email)
+returning id, name, email
