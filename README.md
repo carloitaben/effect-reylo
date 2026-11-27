@@ -1,104 +1,178 @@
 # effect + reylo
 
-Write SQL with [reylo](https://github.com/colinhacks/reylo), run it with [Effect](https://effect.website/), migrate with [dbmate](https://github.com/amacneil/dbmate).
+Write SQL with [reylo](https://github.com/reylosql/reylo), run it with [Effect](https://effect.website/), migrate with [dbmate](https://github.com/amacneil/dbmate).
 
-| Piece              | Role                                                       |
-| ------------------ | ---------------------------------------------------------- |
-| reylo              | `.sql` files typed from the live dev db                    |
-| Effect `SqlClient` | runs the queries, transactions, tracing                    |
-| dbmate             | applies migrations                                         |
-| sqldef             | diffs `db/schema.sql` against the migrations to write them |
+| Piece                 | Role                                               |
+| --------------------- | -------------------------------------------------- |
+| reylo                 | `.sql` modules typed from the live dev database    |
+| Effect `SqlClient`    | runs statements, transactions, tracing             |
+| `SqlResolver`         | batches and dedupes concurrent user lookups        |
+| dbmate                | applies migrations                                 |
+| sqldef (`sqlite3def`) | optional: diffs `db/schema.sql` against migrations |
 
-Needs on PATH: `dbmate` (a devDependency) and [`sqlite3def`](https://github.com/sqldef/sqldef/releases).
-
-## Workflow
+## Quick start
 
 ```sh
-pnpm db:reset            # recreate dev db, migrate, seed
-pnpm typecheck           # tsc --noEmit --runExternalCode (reylo needs the migrated db)
+pnpm install
+pnpm db:reset
 pnpm start
+pnpm typecheck
+pnpm test
 ```
 
-Change the schema:
+`db:diff` and `db:check` additionally shell out to `sqlite3def`. Install [sqldef](https://github.com/sqldef/sqldef/releases) when changing the schema.
 
-1. Edit `db/schema.sql` (desired state).
-2. `pnpm db diff add_thing` writes `db/migrations/<ts>_add_thing.sql` with `up` and `down`.
-3. Review it, then `pnpm db:up` (or `pnpm dbmate up`).
-4. `pnpm db check` fails if `schema.sql` is ahead of the migrations (use in CI).
+## Tests
 
-`pnpm db` is an Effect CLI with `check`, `diff <name>`, and `seed` subcommands. `pnpm db:diff`, `pnpm db:check`, and `pnpm db:seed` are shorthands for those.
+`pnpm test` builds each test's database in memory from `db/schema.sql`, one
+fresh database per test. Tests need no reset step and never write `db/dev.db`.
+Like `pnpm typecheck`, the reylo Vite plugin reads the migrated dev database
+only to type the `.sql` imports.
 
-Layout:
+## 1. SQL first
 
-- `src/db/Reylo.ts`: `Reylo.run(query, params)` runs a reylo query on the ambient `SqlClient`; `TracingLive` turns reylo's `reylo:query` channel into Effect spans nested under the caller's span.
-- `src/db/Database.ts`: the SQLite client layer.
-- `src/<vertical>/queries/*.sql` + `src/<vertical>/<Vertical>.ts`: queries and the Effect functions over them.
-- `db/cli.ts`: the Effect CLI behind `pnpm db`; `seed` runs the dev fixtures through the app's own queries in one transaction, `diff` and `check` shell out to `dbmate` and `sqlite3def`.
+Queries are ordinary `.sql` files. Reylo analyzes them against the running database and gives each import the exact parameter, row, and cardinality types.
 
-`DATABASE_URL` (in `.env`) is the single source: dbmate migrates it, reylo types against it, the app opens it.
-
-## Upgrading to Postgres
-
-Not tried yet. This is the checklist, roughly in order. Items marked **verify** are guesses from reading the sources.
-
-### Unchanged
-
-`src/users/*`, `src/main.ts`, the `seed` command in `db/cli.ts`, `ConsoleTracer`, and the reylo tracing bridge. The app code only sees `SqlClient` and `Reylo.run`.
-
-### 1. A Postgres to run against
-
-Reylo prepares queries against a live dev db, so Postgres has to be running for `typecheck`, not just at runtime. Add a `compose.yaml` with `postgres:17` and a published port. CI needs a service container for `typecheck` too.
-
-### 2. `DATABASE_URL`
-
-```sh
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/app?sslmode=disable
+```sql
+with input as (
+  select :ids::json('{"type":"array","items":{"type":"integer"}}') as ids
+)
+select id, name, email, bio
+from users
+where id in (select j.value from input, json_each(input.ids) as j)
+order by id
 ```
 
-Still one URL for all three tools: dbmate, reylo (reads `postgres://`), and the app.
+The typed JSON parameter becomes `number[]` in TypeScript, and the statement returns an inferred array of row objects.
 
-### 3. Deps
+`db/schema.sql` is the desired schema. Change it, run `pnpm db diff <name>`, review the generated dbmate migration, then `pnpm db:up`. `pnpm db check` is the CI guard when `sqlite3def` is available.
 
-- Remove `@effect/sql-sqlite-node`.
-- Add `@effect/sql-pg` (4.1.x, same as `effect`).
+## 2. Schemas and the typed bridge
 
-### 4. `src/db/Database.ts`
+`src/db/Reylo.ts` owns the only unsafe boundary. `Reylo.run` runs a reylo query on `SqlClient` and keeps reylo's `reylo:query` tracing channel nested under the caller's span.
+
+`Reylo.query` adds schemas around that bridge:
 
 ```ts
-import { PgClient } from "@effect/sql-pg"
-import * as Config from "effect/Config"
-
-export const layer = PgClient.layerConfig({
-  url: Config.Redacted("DATABASE_URL"),
+const createUser = Reylo.query({
+  query: insertUser,
+  request: CreateUserInput,
+  result: User,
 })
 ```
 
-### 5. `src/db/Reylo.ts`
+- `request` encodes the call input into the parameters SQL takes.
+- `result` decodes the full materialized value.
 
-- `AnyQuery`: `Query<any, any, Cardinality, "sqlite", any>` becomes `"postgres"` (or reylo's `Dialect` to stay generic).
-- The client shape handed to reylo. Today it is `{ unsafe(text, values) }`. On Postgres reylo checks `query(text, values) -> { rows }` before `unsafe(...)`, and decodes values itself assuming the driver's raw output. **verify**: Effect's pg driver may already parse `int8`, `numeric`, `timestamptz`, `json`. If values come back wrong (strings vs numbers, `Date` vs string), either adapt to the `query()` shape with the driver's type parsers set to raw text, or compare against what reylo's `decode.ts` expects.
-- `TracingLive` needs no change; `db.system.name` comes from `query.dialect`.
+## 3. Brands and coherent projections
 
-### 6. Schema and queries
+```ts
+export const UserId = Schema.Int.pipe(Schema.brand("UserId"))
+export type UserId = typeof UserId.Type
 
-- Rewrite `db/schema.sql` in Postgres types: `integer primary key` becomes `bigint generated always as identity primary key` (or `serial`), drop `strict`, use `timestamptz`, enums, and `check` constraints. Reylo turns enums and `check (x in (...))` into TS unions.
-- Existing `.sql` queries mostly work: `:name` params, `returning`, `::int` casts are native on Postgres (reylo's SQLite `::` to `CAST` rewrite is not needed).
-- Start the migrations over: delete `db/migrations/*` and baseline from the new `schema.sql` (the SQLite migrations don't apply to Postgres).
+export const User = Schema.Struct({
+  id: UserId,
+  name: Schema.NonEmptyString,
+  email: Schema.NullOr(Schema.String),
+  bio: Schema.NullOr(Schema.String),
+})
+export type User = typeof User.Type
+```
 
-### 7. `db/cli.ts`
+Every query projects the same full `User`, `bio` included. `Users.get` accepts only `UserId`. A plain `number` is a compile error, and every returned id is decoded through `User` or `Post`.
 
-Same approach, different tool and scratch db:
+## 4. Users service and one resolver
 
-- `sqlite3def` becomes `psqldef` (same flags: `--dry-run`, `--export`, `--enable-drop`, `--file`; config `skip_tables` should carry over). **verify** the dry-run output format, the `BEGIN;`/`COMMIT;`/comment filtering relies on it.
-- The scratch db is a temp _database_ instead of a temp file: create one in `prepareScratch` and release it with a scoped finalizer (instead of the shell `trap`), then point `DATABASE_URL` at it for `dbmate up`.
-- If psqldef's output or safety is not enough, `pg-schema-diff` (lock-safe changes) can replace the diffing step; it prints SQL, so the `up`/`down` file writing stays as is.
+`src/users/Users.ts` exposes a `Context.Service` with an `Effect.fn` per operation. Each `Users` layer build creates one `SqlResolver.findById`.
 
-### 8. `db:reset`
+```ts
+const findById = SqlResolver.findById({
+  Id: UserId,
+  Result: User,
+  ResultId: (user) => user.id,
+  execute: (ids) => Reylo.run(findUsersByIds, { ids: [...ids] }),
+})
 
-`rm -f db/dev.db*` becomes `dbmate drop && dbmate up` (dbmate creates the database on `up`). Then seed.
+const get = Effect.fn("Users.get")(function* (id: UserId) {
+  return yield* SqlResolver.request(id, findById).pipe(
+    Effect.asSome,
+    Effect.catchTag("NoSuchElementError", () =>
+      Effect.succeed(Option.none<User>()),
+    ),
+  )
+})
+```
 
-### 9. Smaller things
+`NoSuchElementError` becomes `Option.none()`. Schema failures and SQL failures stay in the error channel.
 
-- `PgClient` is a pool, so `sql.withTransaction` reserves a connection; the seed and any transactional code work as is.
-- Postgres has no `PRAGMA`/WAL concerns; the SQLite client's single-connection serialization goes away.
-- Reylo's type-check (`--runExternalCode`) hits the dev db on every run; keep the dev db migrated, or point `DATABASE_URL` at a throwaway one in CI.
+> [!NOTE]
+> This example deliberately fetches posts and authors separately to demonstrate `SqlResolver` batching. A SQL `JOIN` would normally be simpler here.
+
+## 5. Posts compose Users
+
+`src/posts/Posts.ts` lists posts, then asks for every post's author concurrently. It does not dedupe author ids itself: the resolver does, so three posts by two authors still run one author query.
+
+```ts
+const list = Effect.fn("Posts.list")(function* () {
+  const posts = yield* listAllPosts()
+  return yield* Effect.forEach(
+    posts,
+    Effect.fnUntraced(function* (post) {
+      const author = yield* users.get(post.userId)
+
+      if (Option.isNone(author)) {
+        return yield* new MissingAuthor({
+          postId: post.id,
+          userId: post.userId,
+        })
+      }
+
+      return PostWithAuthor.make({
+        ...post,
+        author: author.value,
+      })
+    }),
+    { concurrency: "unbounded" },
+  )
+})
+```
+
+## 6. Batching, evidence, and tradeoffs
+
+The seed has 3 posts by 2 distinct authors. The posts read is exactly two SQL statements:
+
+1. one `list_posts`.
+2. one `find_users_by_ids` with both distinct author ids, even though `Posts.list` calls `users.get` once per post.
+
+The console tracer shows three `Users.get` spans (one per post) but a single author query:
+
+```text
+span reylo src/posts/queries/list_posts.sql <- Posts.list [Success]
+span reylo src/users/queries/find_users_by_ids.sql <- Users.get [Success]
+span Users.get <- Posts.list [Success]
+span Users.get <- Posts.list [Success]
+span Users.get <- Posts.list [Success]
+span Posts.list <- main [Success]
+```
+
+The repeated author id is deduped by the resolver.
+
+## Layout
+
+- `src/db/Reylo.ts`: `run` (tracing bridge) and `query` (schema-aware constructor).
+- `src/db/Database.ts`: the SQLite client layer.
+- `src/users/Users.ts`: `UserId`, `User`, `Users.Service`, the shared resolver.
+- `src/posts/Posts.ts`: `Post`, `PostWithAuthor`, `MissingAuthor`, `Posts.Service`.
+- `src/<vertical>/queries/*.sql`: typed statements.
+- `db/cli.ts`: Effect CLI for `check`, `diff <name>`, and `seed`.
+- `src/main.ts`: the runnable demo. One `Database.layer` at the root; `Posts` receives the same `Users` instance the program reads.
+
+## Porting to Postgres
+
+The app services and `Reylo.query` call sites stay the same; the pieces that change are the driver and SQL dialect:
+
+- Replace `@effect/sql-sqlite-node` with `@effect/sql-pg` and point `src/db/Database.ts` at `PgClient.layerConfig`.
+- Make the reylo bridge dialect generic (or pin it to `"postgres"`), and let reylo prepare queries against a running Postgres for `typecheck`.
+- Rewrite `db/schema.sql` with Postgres types (`bigint generated always as identity`, `timestamptz`, enums/checks) and start the migrations over.
+- Replace `sqlite3def` with `psqldef` in `db/cli.ts`; `db:reset` becomes `dbmate drop && dbmate up` then seed.
+- Keep `Effect.forEach(..., { concurrency: "unbounded" })` and the resolver: the batch is still one `where id = any(...)`-style statement.

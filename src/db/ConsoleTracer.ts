@@ -6,7 +6,7 @@ import * as Tracer from "effect/Tracer"
 // and effect's own sql spans nest under reylo's.
 const make = (native: Tracer.Tracer) =>
   Tracer.make({
-    ...native,
+    context: native.context,
     span(options) {
       const span = native.span(options)
       const end = span.end.bind(span)

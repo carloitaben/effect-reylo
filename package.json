@@ -8,9 +8,11 @@
   "scripts": {
     "start": "node --env-file=.env --import reylo/register src/main.ts",
     "typecheck": "tsc --noEmit --runExternalCode",
+    "test": "vitest run",
     "lint": "oxlint .",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
+    "prepare": "effect-tsgo patch --no-typescript --oxlint",
     "db:up": "dbmate up",
     "db:down": "dbmate down",
     "db:status": "dbmate status",
@@ -24,16 +26,19 @@
     "@effect/platform-node": "4.1.2",
     "@effect/sql-sqlite-node": "4.1.2",
     "effect": "4.1.2",
-    "reylo": "0.7.0"
+    "reylo": "0.9.0"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.59.0",
-    "@oxlint/plugins": "1.80.0",
+    "@effect/tsgo": "0.67.7",
+    "@effect/vitest": "4.1.2",
     "@types/node": "^26.6.1",
     "dbmate": "2.37.0",
     "oxfmt": "^0.65.0",
-    "oxlint": "1.80.0",
-    "typescript": "7.1.0-beta"
+    "oxlint": "1.93.0",
+    "oxlint-tsgolint": "7.0.2006",
+    "typescript": "7.1.0-beta",
+    "vite": "8.3.5",
+    "vitest": "5.0.5"
   },
   "packageManager": "pnpm@11.13.1"
 }

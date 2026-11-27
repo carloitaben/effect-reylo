@@ -7,11 +7,13 @@ import * as Command from "effect/cli/Command"
 import * as Console from "effect/Console"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
+import * as Layer from "effect/Layer"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Stream from "effect/Stream"
 import * as Database from "#src/db/Database"
+import * as Posts from "#src/posts/Posts"
 import * as Users from "#src/users/Users"
 
 const root = NodePath.resolve(import.meta.dirname, "..")
@@ -123,7 +125,8 @@ const prepareScratch = Effect.gen(function* () {
   const sqlite3def = (...args: ReadonlyArray<string>) =>
     run("sqlite3def", [db, "--config", config, "--enable-drop", ...args])
 
-  const up = statements(yield* sqlite3def("--dry-run", "--file", schemaFile))
+  const dryRun = yield* sqlite3def("--dry-run", "--file", schemaFile)
+  const up = statements(dryRun)
 
   return { fs, dir, db, sqlite3def, up }
 })
@@ -152,11 +155,11 @@ const diff = (name: string) =>
 
       // down: from the new schema back to the old one
       const oldSchema = NodePath.join(dir, "old.sql")
-      yield* fs.writeFileString(oldSchema, yield* sqlite3def("--export"))
+      const previous = yield* sqlite3def("--export")
+      yield* fs.writeFileString(oldSchema, previous)
       yield* sqlite3def("--file", schemaFile)
-      const down = statements(
-        yield* sqlite3def("--dry-run", "--file", oldSchema),
-      )
+      const downDryRun = yield* sqlite3def("--dry-run", "--file", oldSchema)
+      const down = statements(downDryRun)
 
       const file = NodePath.join(migrationsDir, `${timestamp()}_${name}.sql`)
       yield* fs.writeFileString(
@@ -167,17 +170,31 @@ const diff = (name: string) =>
     }),
   )
 
+const SeedLive = Posts.layer.pipe(
+  Layer.provideMerge(Users.layer),
+  Layer.provideMerge(Database.layer),
+)
+
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
-  yield* sql.withTransaction(
+  const users = yield* Users.Service
+  const posts = yield* Posts.Service
+  const counts = yield* sql.withTransaction(
     Effect.gen(function* () {
-      yield* Users.create("ada", "ada@example.com")
-      yield* Users.create("grace", "grace@example.com")
-      yield* Users.create("linus", null)
+      const ada = yield* users.create("ada", "ada@example.com")
+      const grace = yield* users.create("grace", "grace@example.com")
+      const linus = yield* users.create("linus", null)
+      const first = yield* posts.create(ada.id, "Effect + Reylo")
+      const second = yield* posts.create(ada.id, "SQL-first")
+      const third = yield* posts.create(grace.id, "Batching with SqlResolver")
+      return {
+        users: [ada, grace, linus].length,
+        posts: [first, second, third].length,
+      }
     }),
   )
-  yield* Effect.log(`seeded ${(yield* Users.list()).length} users`)
-}).pipe(Effect.withSpan("seed"), Effect.provide(Database.layer))
+  yield* Effect.log(`seeded ${counts.users} users and ${counts.posts} posts`)
+}).pipe(Effect.withSpan("seed"), Effect.provide(SeedLive))
 
 const command = Command.make("db").pipe(
   Command.withDescription("Database migrations, schema diffing, and seeding"),

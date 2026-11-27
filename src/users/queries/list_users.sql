@@ -1,1 +1,1 @@
-select id, name, email from users order by id
+select id, name, email, bio from users order by id
