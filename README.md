@@ -1,5 +1,8 @@
 # effect + reylo
 
+> [!NOTE]
+> This repository is archived. Reylo now covers both halves directly: [`reylo/effect`](https://reylo.dev/docs/typescript) runs typed queries on Effect's `SqlClient`, and [`reylo migrate`](https://reylo.dev/docs/migrate) writes and applies migrations. The hand-rolled bridge and the dbmate + sqlite3def setup below are no longer needed.
+
 Write SQL with [reylo](https://github.com/reylosql/reylo), run it with [Effect](https://effect.website/), migrate with [dbmate](https://github.com/amacneil/dbmate).
 
 | Piece                 | Role                                               |
